@@ -17,6 +17,7 @@ from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.utils import to_categorical
 from tensorflow.keras.preprocessing.image import ImageDataGenerator
 from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint
+from tensorflow.keras.models import load_model
 from sklearn.metrics import classification_report, confusion_matrix
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -32,14 +33,17 @@ def load_and_preprocess_data():
     1. 从 Keras 内置数据集加载 CIFAR-10
     2. 归一化像素值到 [0, 1] 范围
     3. 对标签进行 one-hot 编码
-    4. 打印数据集基本信息
+    4. 从训练集切分出验证集
+    5. 打印数据集基本信息
     
     返回:
-        tuple: (x_train, y_train, x_test, y_test)
-            - x_train: 训练集图像 (50000, 32, 32, 3)
-            - y_train: 训练集标签 (50000, 10)
-            - x_test: 测试集图像 (10000, 32, 32, 3)
-            - y_test: 测试集标签 (10000, 10)
+        tuple: (x_train, y_train, x_val, y_val, x_test, y_test)
+            - x_train: 训练集图像
+            - y_train: 训练集标签
+            - x_val: 验证集图像 (从训练集切分)
+            - y_val: 验证集标签 (从训练集切分)
+            - x_test: 测试集图像
+            - y_test: 测试集标签
     """
     print("="*60)
     print("正在加载 CIFAR-10 数据集...")
@@ -49,12 +53,6 @@ def load_and_preprocess_data():
     # 数据集包含 50000 张训练图像和 10000 张测试图像
     # 每张图像大小为 32x32 像素，3 个颜色通道 (RGB)
     (x_train, y_train), (x_test, y_test) = cifar10.load_data()
-    
-    # 打印数据集形状信息
-    print(f"训练集图像形状: {x_train.shape}")
-    print(f"训练集标签形状: {y_train.shape}")
-    print(f"测试集图像形状: {x_test.shape}")
-    print(f"测试集标签形状: {y_test.shape}")
     
     # 像素值归一化
     # 将像素值从 [0, 255] 范围缩放到 [0, 1] 范围
@@ -69,11 +67,41 @@ def load_and_preprocess_data():
     y_train = to_categorical(y_train, config.NUM_CLASSES)
     y_test = to_categorical(y_test, config.NUM_CLASSES)
     
+    # ==================== 从训练集切分验证集 ====================
+    # 重要原则: 验证集应该从训练集中切分，而不是使用测试集
+    # 测试集应该只在最终评估时使用，用于模拟真实场景下的性能
+    # 如果在训练过程中使用测试集作为验证集，会导致数据泄露
+    
+    print(f"\n正在从训练集切分验证集 (比例: {config.VALIDATION_SPLIT})...")
+    
+    # 计算验证集大小
+    # 训练集原本有 50000 张图片，切分 10% 即 5000 张作为验证集
+    val_size = int(len(x_train) * config.VALIDATION_SPLIT)
+    
+    # 切分验证集
+    # 使用最后 val_size 个样本作为验证集
+    # 这样可以保持训练集的前 45000 张用于训练
+    x_val = x_train[-val_size:]
+    y_val = y_train[-val_size:]
+    
+    # 剩下的作为训练集
+    x_train = x_train[:-val_size]
+    y_train = y_train[:-val_size]
+    
+    # 打印数据集形状信息
+    print(f"训练集图像形状: {x_train.shape}")
+    print(f"训练集标签形状: {y_train.shape}")
+    print(f"验证集图像形状: {x_val.shape}")
+    print(f"验证集标签形状: {y_val.shape}")
+    print(f"测试集图像形状: {x_test.shape}")
+    print(f"测试集标签形状: {y_test.shape}")
+    
     print(f"\n数据预处理完成!")
     print(f"像素值归一化到 [0, 1] 范围")
     print(f"标签已转换为 one-hot 编码")
+    print(f"验证集已从训练集切分 (测试集仅用于最终评估)")
     
-    return x_train, y_train, x_test, y_test
+    return x_train, y_train, x_val, y_val, x_test, y_test
 
 def build_cnn_model():
     """
@@ -273,7 +301,7 @@ def create_callbacks():
     
     return callbacks
 
-def train_model(model, x_train, y_train, x_test, y_test, datagen):
+def train_model(model, x_train, y_train, x_val, y_val, datagen):
     """
     训练模型
     
@@ -283,12 +311,17 @@ def train_model(model, x_train, y_train, x_test, y_test, datagen):
     3. 执行训练过程
     4. 返回训练历史
     
+    重要说明:
+    - 验证集使用从训练集切分出的子集，而不是测试集
+    - 测试集仅用于最终评估，不参与训练过程
+    - 这样可以避免数据泄露，确保评估结果的真实性
+    
     参数:
         model: 要训练的模型
         x_train: 训练集图像
         y_train: 训练集标签
-        x_test: 测试集图像
-        y_test: 测试集标签
+        x_val: 验证集图像 (从训练集切分)
+        y_val: 验证集标签 (从训练集切分)
         datagen: 数据生成器 (如果启用数据增强)
     
     返回:
@@ -300,6 +333,8 @@ def train_model(model, x_train, y_train, x_test, y_test, datagen):
     print(f"训练轮数: {config.EPOCHS}")
     print(f"批次大小: {config.BATCH_SIZE}")
     print(f"验证集比例: {config.VALIDATION_SPLIT}")
+    print(f"训练样本数: {len(x_train)}")
+    print(f"验证样本数: {len(x_val)}")
     
     # 创建回调函数
     callbacks = create_callbacks()
@@ -309,31 +344,36 @@ def train_model(model, x_train, y_train, x_test, y_test, datagen):
         # 使用数据增强训练
         # 数据生成器会在每个 epoch 生成增强后的图像
         print("\n使用数据增强进行训练...")
+        print("⚠️  重要: 验证集使用从训练集切分的子集，而非测试集")
         
         # 计算每个 epoch 的步数
         steps_per_epoch = x_train.shape[0] // config.BATCH_SIZE
         
         # 使用 fit_generator 进行训练 (Keras 2.1+ 也支持直接传入生成器)
+        # 关键修改: validation_data 使用 (x_val, y_val) 而非 (x_test, y_test)
+        # 这样可以避免在训练过程中使用测试集，防止数据泄露
         history = model.fit(
             datagen.flow(x_train, y_train, batch_size=config.BATCH_SIZE),
             steps_per_epoch=steps_per_epoch,
             epochs=config.EPOCHS,
-            validation_data=(x_test, y_test),
+            validation_data=(x_val, y_val),  # 使用切分的验证集，而非测试集
             callbacks=callbacks,
             verbose=1
         )
     else:
         # 不使用数据增强训练
         print("\n不使用数据增强进行训练...")
+        print("⚠️  重要: 验证集使用从训练集切分的子集，而非测试集")
         
+        # 关键修改: validation_data 使用 (x_val, y_val) 而非 (x_test, y_test)
+        # 这样可以避免在训练过程中使用测试集，防止数据泄露
         history = model.fit(
             x_train, y_train,
             batch_size=config.BATCH_SIZE,
             epochs=config.EPOCHS,
-            validation_data=(x_test, y_test),
+            validation_data=(x_val, y_val),  # 使用切分的验证集，而非测试集
             callbacks=callbacks,
-            verbose=1,
-            validation_split=config.VALIDATION_SPLIT
+            verbose=1
         )
     
     print("\n模型训练完成!")
@@ -504,9 +544,14 @@ def main():
     3. 构建模型
     4. 创建数据生成器 (如果启用数据增强)
     5. 训练模型
-    6. 评估模型
-    7. 保存训练历史
-    8. 保存测试数据
+    6. 从磁盘加载最优权重
+    7. 使用最优权重评估模型
+    8. 保存训练历史
+    9. 保存测试数据
+    
+    重要改进:
+    - 验证集从训练集切分，而非使用测试集
+    - 评估前重新加载最优权重，确保评估结果反映最佳状态
     """
     print("="*60)
     print("CIFAR-10 CNN 模型训练")
@@ -516,7 +561,9 @@ def main():
     config.create_directories()
     
     # 2. 加载并预处理数据
-    x_train, y_train, x_test, y_test = load_and_preprocess_data()
+    # 现在返回 6 个值: 训练集、验证集、测试集
+    # 验证集从训练集切分，测试集仅用于最终评估
+    x_train, y_train, x_val, y_val, x_test, y_test = load_and_preprocess_data()
     
     # 3. 构建模型
     model = build_cnn_model()
@@ -525,10 +572,38 @@ def main():
     datagen = create_data_generator()
     
     # 5. 训练模型
-    history = train_model(model, x_train, y_train, x_test, y_test, datagen)
+    # 使用从训练集切分的验证集，而非测试集
+    history = train_model(model, x_train, y_train, x_val, y_val, datagen)
     
-    # 6. 评估模型
-    evaluate_model(model, x_test, y_test)
+    # ==================== 重要改进: 从磁盘加载最优权重 ====================
+    # 问题: 训练结束后，model 保存的是最后一个 epoch 的权重
+    # 但 ModelCheckpoint 保存的是验证集上表现最好的权重
+    # 如果最后几个 epoch 出现过拟合，当前 model 的权重可能不是最优的
+    
+    print("\n" + "="*60)
+    print("正在从磁盘加载最优权重...")
+    print("="*60)
+    
+    # 检查模型文件是否存在
+    if os.path.exists(config.MODEL_PATH):
+        # 从磁盘重新加载保存的最佳模型
+        # load_model 会加载模型结构、权重和训练配置
+        # 这样可以确保我们使用的是验证集上表现最好的权重
+        best_model = load_model(config.MODEL_PATH)
+        print(f"✅ 已加载最优模型: {config.MODEL_PATH}")
+        print("⚠️  重要: 评估将使用验证集上表现最好的权重，而非最后一个 epoch 的权重")
+        
+        # 6. 使用最优权重评估模型
+        # 在测试集上进行最终评估
+        # 测试集从未参与训练过程，因此评估结果是真实的
+        evaluate_model(best_model, x_test, y_test)
+    else:
+        print(f"❌ 未找到模型文件: {config.MODEL_PATH}")
+        print("⚠️  将使用当前训练的模型进行评估")
+        
+        # 如果没有找到保存的模型，使用当前训练的模型
+        # 这可能发生在禁用 ModelCheckpoint 的情况下
+        evaluate_model(model, x_test, y_test)
     
     # 7. 保存训练历史
     save_history(history)
@@ -542,6 +617,12 @@ def main():
     print(f"模型保存在: {config.MODEL_PATH}")
     print(f"训练历史保存在: {config.HISTORY_PATH}")
     print(f"测试数据保存在: {config.TEST_DATA_PATH}")
+    print("\n" + "-"*60)
+    print("关键改进说明:")
+    print("-"*60)
+    print("1. 验证集: 从训练集切分 (10%)，测试集仅用于最终评估")
+    print("2. 模型评估: 使用磁盘上保存的最优权重，而非最后 epoch 的权重")
+    print("3. 这样可以确保评估结果真实反映模型的最佳性能")
 
 if __name__ == "__main__":
     main()
