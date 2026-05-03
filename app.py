@@ -19,6 +19,7 @@ matplotlib.use('Agg')  # 使用非交互式后端，避免在 Streamlit 中显�
 import seaborn as sns
 from tensorflow.keras.models import load_model
 from tensorflow.keras.preprocessing.image import img_to_array
+from sklearn.metrics import confusion_matrix, classification_report
 
 # 导入配置文件
 import config
@@ -391,6 +392,133 @@ def plot_training_history(history):
     plt.tight_layout()
     
     return fig
+
+def compute_and_plot_confusion_matrix(model, x_test, y_test, class_names):
+    """
+    实时计算并绘制混淆矩阵
+    
+    重要改进:
+    - 不再加载训练阶段生成的静态图片
+    - 在应用内实时计算混淆矩阵，确保使用的是当前加载的模型
+    - 这样可以反映模型的真实性能，而不是依赖历史图片
+    
+    步骤:
+    1. 使用模型对测试集进行预测
+    2. 将概率分布转换为类别标签
+    3. 计算混淆矩阵
+    4. 使用 seaborn 绘制热力图
+    5. 计算并显示关键指标 (准确率、精确率、召回率、F1值)
+    
+    参数:
+        model: 训练好的 Keras 模型
+        x_test: 测试集图像，形状为 (n_samples, 32, 32, 3)
+        y_test: 测试集标签 (one-hot 编码)，形状为 (n_samples, 10)
+        class_names: 类别名称列表
+    
+    返回:
+        tuple: (fig, metrics)
+            - fig: matplotlib.figure.Figure 对象，绘制好的混淆矩阵图
+            - metrics: 字典，包含关键评估指标
+    """
+    print("正在实时计算混淆矩阵...")
+    
+    # ==================== 步骤 1: 进行预测 ====================
+    # 使用模型对测试集进行预测
+    # verbose=0 表示不显示进度条
+    # y_pred 是概率分布，形状为 (n_samples, 10)
+    y_pred = model.predict(x_test, verbose=0)
+    
+    # ==================== 步骤 2: 转换为类别标签 ====================
+    # 将概率分布转换为类别索引
+    # argmax 返回每行最大值的索引
+    # y_pred_classes 形状为 (n_samples,)，值为 0-9 的整数
+    y_pred_classes = np.argmax(y_pred, axis=1)
+    
+    # 将真实标签从 one-hot 编码转换为类别索引
+    # y_true_classes 形状为 (n_samples,)，值为 0-9 的整数
+    y_true_classes = np.argmax(y_test, axis=1)
+    
+    # ==================== 步骤 3: 计算混淆矩阵 ====================
+    # 混淆矩阵是一个 10x10 的矩阵
+    # cm[i][j] 表示真实类别为 i，被预测为 j 的样本数量
+    # 对角线元素 cm[i][i] 表示正确预测的数量
+    cm = confusion_matrix(y_true_classes, y_pred_classes)
+    
+    # ==================== 步骤 4: 计算关键指标 ====================
+    # 计算总体准确率
+    # 准确率 = 正确预测的样本数 / 总样本数
+    total_samples = len(y_true_classes)
+    correct_predictions = np.sum(y_pred_classes == y_true_classes)
+    accuracy = correct_predictions / total_samples
+    
+    # 计算每个类别的精确率、召回率、F1 值
+    # 使用 classification_report 生成详细报告
+    # output_dict=True 表示返回字典格式
+    report = classification_report(
+        y_true_classes, 
+        y_pred_classes, 
+        target_names=class_names,
+        output_dict=True
+    )
+    
+    # 提取宏观平均指标 (所有类别的平均值)
+    macro_avg = report.get('macro avg', {
+        'precision': 0,
+        'recall': 0,
+        'f1-score': 0
+    })
+    
+    # 整理指标字典
+    metrics = {
+        'accuracy': accuracy,
+        'precision': macro_avg['precision'],
+        'recall': macro_avg['recall'],
+        'f1_score': macro_avg['f1-score'],
+        'total_samples': total_samples,
+        'correct_predictions': correct_predictions,
+        'confusion_matrix': cm
+    }
+    
+    # ==================== 步骤 5: 绘制混淆矩阵 ====================
+    # 创建图形
+    fig, ax = plt.subplots(figsize=(12, 10))
+    
+    # 使用 seaborn 绘制热力图
+    # annot=True 表示在每个单元格显示数值
+    # fmt='d' 表示显示整数
+    # cmap='Blues' 表示使用蓝色系颜色映射
+    # linewidths=0.5 表示单元格之间添加细边框
+    # annot_kws 设置注释文字的大小
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt='d',
+        cmap='Blues',
+        xticklabels=class_names,
+        yticklabels=class_names,
+        ax=ax,
+        linewidths=0.5,
+        annot_kws={'size': 10}
+    )
+    
+    # 设置标题和标签
+    ax.set_title(
+        'Confusion Matrix (Real-time Computation)',
+        fontsize=16,
+        fontweight='bold',
+        pad=20
+    )
+    ax.set_xlabel('Predicted Class', fontsize=12, labelpad=10)
+    ax.set_ylabel('True Class', fontsize=12, labelpad=10)
+    
+    # 旋转 x 轴标签，防止重叠
+    plt.setp(ax.get_xticklabels(), rotation=45, ha='right', rotation_mode='anchor')
+    plt.setp(ax.get_yticklabels(), rotation=0)
+    
+    # 调整布局
+    plt.tight_layout()
+    
+    return fig, metrics
 
 # ==================== 主应用函数 ====================
 def main():
@@ -768,23 +896,103 @@ def main():
                     help="未记录验证准确率"
                 )
         
-        # 显示混淆矩阵 (如果存在)
-        cm_path = os.path.join(config.HISTORY_DIR, 'confusion_matrix.png')
-        if os.path.exists(cm_path):
-            st.divider()
-            st.subheader("🔲 混淆矩阵")
-            st.markdown("""
-            混淆矩阵显示了模型在测试集上的详细预测结果:
-            - **行**: 真实类别
-            - **列**: 预测类别
-            - **对角线**: 正确预测的数量
-            - **非对角线**: 错误预测的数量
-            """)
-            
-            # 显示混淆矩阵图片
-            st.image(cm_path, caption="混淆矩阵", use_container_width=True)
+        # ==================== 混淆矩阵 (实时计算) ====================
+        st.divider()
+        st.subheader("🔲 混淆矩阵 (实时计算)")
+        st.markdown("""
+        混淆矩阵显示了模型在测试集上的详细预测结果:
+        - **行**: 真实类别
+        - **列**: 预测类别
+        - **对角线**: 正确预测的数量
+        - **非对角线**: 错误预测的数量
+        
+        **重要改进**: 混淆矩阵现在是实时计算的，而不是加载训练阶段生成的静态图片。
+        这样可以确保使用的是当前加载的模型，反映模型的真实性能。
+        """)
+        
+        # 检查模型和测试数据是否已加载
+        if model is None or x_test is None:
+            st.warning("⚠️  模型或测试数据未加载，无法计算混淆矩阵。")
+            st.info("💡 请确保已运行 `python train_model.py` 训练模型并保存数据。")
         else:
-            st.info("💡 混淆矩阵图片不存在。运行 train_model.py 时会生成混淆矩阵。")
+            # 添加计算按钮
+            # 因为计算混淆矩阵需要对 10000 张图片进行预测，可能需要一些时间
+            # 所以添加一个按钮让用户手动触发
+            if st.button("🔄 计算混淆矩阵", type="primary", use_container_width=True):
+                with st.spinner("正在实时计算混淆矩阵 (对 10,000 张测试图片进行预测)..."):
+                    try:
+                        # 实时计算混淆矩阵
+                        cm_fig, metrics = compute_and_plot_confusion_matrix(
+                            model, 
+                            x_test, 
+                            y_test, 
+                            config.CIFAR10_CLASSES
+                        )
+                        
+                        # ==================== 显示关键指标 ====================
+                        st.divider()
+                        st.subheader("� 模型性能指标")
+                        
+                        # 创建 4 列布局显示关键指标
+                        col1, col2, col3, col4 = st.columns(4)
+                        
+                        with col1:
+                            st.metric(
+                                "总体准确率",
+                                f"{metrics['accuracy']*100:.2f}%",
+                                help="正确预测的样本数 / 总样本数"
+                            )
+                        
+                        with col2:
+                            st.metric(
+                                "精确率 (Macro Avg)",
+                                f"{metrics['precision']*100:.2f}%",
+                                help="所有类别的精确率平均值"
+                            )
+                        
+                        with col3:
+                            st.metric(
+                                "召回率 (Macro Avg)",
+                                f"{metrics['recall']*100:.2f}%",
+                                help="所有类别的召回率平均值"
+                            )
+                        
+                        with col4:
+                            st.metric(
+                                "F1 值 (Macro Avg)",
+                                f"{metrics['f1_score']*100:.2f}%",
+                                help="精确率和召回率的调和平均值"
+                            )
+                        
+                        # 显示详细统计
+                        st.caption(
+                            f"总样本数: {metrics['total_samples']:,} | "
+                            f"正确预测: {metrics['correct_predictions']:,} | "
+                            f"错误预测: {metrics['total_samples'] - metrics['correct_predictions']:,}"
+                        )
+                        
+                        # ==================== 显示混淆矩阵图 ====================
+                        st.divider()
+                        st.subheader("📈 混淆矩阵热力图")
+                        
+                        # 显示混淆矩阵图
+                        st.pyplot(cm_fig)
+                        plt.close(cm_fig)  # 关闭图形，释放内存
+                        
+                        # 显示信息提示
+                        st.success("✅ 混淆矩阵计算完成!")
+                        st.info(
+                            "💡 **解读混淆矩阵**: "
+                            "对角线颜色越深表示该类别预测越准确。"
+                            "非对角线的深色区域表示模型容易混淆的类别对。"
+                        )
+                        
+                    except Exception as e:
+                        st.error(f"❌ 计算混淆矩阵时出错: {str(e)}")
+                        st.exception(e)
+            else:
+                # 按钮未点击时显示提示
+                st.info("👆 点击上方按钮实时计算混淆矩阵")
     
     # ==================== 页面 3: 关于 ====================
     elif page == "ℹ️ 关于":
